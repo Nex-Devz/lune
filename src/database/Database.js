@@ -677,6 +677,288 @@ export class LunaDatabase {
     const now = new Date().toISOString();
     return this.addSecuritySnapshot(guildId, 'generic', snapshotKey, data, now);
   }
+
+  // --- Guild Settings (Welcome/Goodbye, Logs, AutoRole, Basic AutoMod, Tickets) ---
+
+  getGuildSettings(guildId) {
+    const row = this.#db.prepare("SELECT * FROM guild_settings WHERE guildId = ?").get(guildId);
+    if (!row) {
+      return {
+        guildId,
+        prefix: "&",
+        noPrefixGuild: 0,
+        welcomeEnabled: 0,
+        welcomeChannelId: null,
+        welcomeMessage: "Welcome {user} to **{server}**! You are member #{memberCount}.",
+        goodbyeEnabled: 0,
+        goodbyeChannelId: null,
+        goodbyeMessage: "**{username}** has left **{server}**. We now have {memberCount} members.",
+        modLogChannelId: null,
+        joinLeaveLogChannelId: null,
+        autoRoleId: null,
+        basicAutomodEnabled: 0,
+        spamEnabled: 1,
+        spamThreshold: 5,
+        spamWindowMs: 5000,
+        badWordsEnabled: 1,
+        badWords: [],
+        linksEnabled: 0,
+        allowedLinks: [],
+        ticketCategoryId: null,
+        ticketLogChannelId: null,
+        ticketSupportRoleId: null,
+        updatedAt: null
+      };
+    }
+    return {
+      ...row,
+      prefix: row.prefix || "&",
+      noPrefixGuild: row.noPrefixGuild ? 1 : 0,
+      badWords: safeJsonParse(row.badWords, []),
+      allowedLinks: safeJsonParse(row.allowedLinks, [])
+    };
+  }
+
+  upsertGuildSettings(guildId, patch) {
+    const current = this.getGuildSettings(guildId);
+    const merged = {
+      ...current,
+      ...patch,
+      guildId,
+      updatedAt: new Date().toISOString()
+    };
+    this.#db.prepare(`
+      INSERT INTO guild_settings (
+        guildId, prefix, noPrefixGuild,
+        welcomeEnabled, welcomeChannelId, welcomeMessage,
+        goodbyeEnabled, goodbyeChannelId, goodbyeMessage,
+        modLogChannelId, joinLeaveLogChannelId, autoRoleId,
+        basicAutomodEnabled, spamEnabled, spamThreshold, spamWindowMs,
+        badWordsEnabled, badWords, linksEnabled, allowedLinks,
+        ticketCategoryId, ticketLogChannelId, ticketSupportRoleId, updatedAt
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(guildId) DO UPDATE SET
+        prefix = excluded.prefix,
+        noPrefixGuild = excluded.noPrefixGuild,
+        welcomeEnabled = excluded.welcomeEnabled,
+        welcomeChannelId = excluded.welcomeChannelId,
+        welcomeMessage = excluded.welcomeMessage,
+        goodbyeEnabled = excluded.goodbyeEnabled,
+        goodbyeChannelId = excluded.goodbyeChannelId,
+        goodbyeMessage = excluded.goodbyeMessage,
+        modLogChannelId = excluded.modLogChannelId,
+        joinLeaveLogChannelId = excluded.joinLeaveLogChannelId,
+        autoRoleId = excluded.autoRoleId,
+        basicAutomodEnabled = excluded.basicAutomodEnabled,
+        spamEnabled = excluded.spamEnabled,
+        spamThreshold = excluded.spamThreshold,
+        spamWindowMs = excluded.spamWindowMs,
+        badWordsEnabled = excluded.badWordsEnabled,
+        badWords = excluded.badWords,
+        linksEnabled = excluded.linksEnabled,
+        allowedLinks = excluded.allowedLinks,
+        ticketCategoryId = excluded.ticketCategoryId,
+        ticketLogChannelId = excluded.ticketLogChannelId,
+        ticketSupportRoleId = excluded.ticketSupportRoleId,
+        updatedAt = excluded.updatedAt
+    `).run(
+      guildId,
+      merged.prefix || "&",
+      merged.noPrefixGuild ? 1 : 0,
+      merged.welcomeEnabled ? 1 : 0,
+      merged.welcomeChannelId || null,
+      merged.welcomeMessage,
+      merged.goodbyeEnabled ? 1 : 0,
+      merged.goodbyeChannelId || null,
+      merged.goodbyeMessage,
+      merged.modLogChannelId || null,
+      merged.joinLeaveLogChannelId || null,
+      merged.autoRoleId || null,
+      merged.basicAutomodEnabled ? 1 : 0,
+      merged.spamEnabled ? 1 : 0,
+      Number(merged.spamThreshold) || 5,
+      Number(merged.spamWindowMs) || 5000,
+      merged.badWordsEnabled ? 1 : 0,
+      JSON.stringify(Array.isArray(merged.badWords) ? merged.badWords : []),
+      merged.linksEnabled ? 1 : 0,
+      JSON.stringify(Array.isArray(merged.allowedLinks) ? merged.allowedLinks : []),
+      merged.ticketCategoryId || null,
+      merged.ticketLogChannelId || null,
+      merged.ticketSupportRoleId || null,
+      merged.updatedAt
+    );
+    return this.getGuildSettings(guildId);
+  }
+
+  // --- Warnings ---
+
+  addWarning(guildId, userId, moderatorId, reason) {
+    const now = new Date().toISOString();
+    const info = this.#db
+      .prepare("INSERT INTO warnings (guildId, userId, moderatorId, reason, createdAt) VALUES (?, ?, ?, ?, ?)")
+      .run(guildId, userId, moderatorId, reason, now);
+    return { id: info.lastInsertRowid, guildId, userId, moderatorId, reason, createdAt: now };
+  }
+
+  getWarnings(guildId, userId) {
+    return this.#db
+      .prepare("SELECT * FROM warnings WHERE guildId = ? AND userId = ? ORDER BY id DESC")
+      .all(guildId, userId);
+  }
+
+  clearWarnings(guildId, userId) {
+    const info = this.#db
+      .prepare("DELETE FROM warnings WHERE guildId = ? AND userId = ?")
+      .run(guildId, userId);
+    return info.changes;
+  }
+
+  // --- Tickets ---
+
+  createTicket(guildId, channelId, userId, subject = "Support Ticket") {
+    const now = new Date().toISOString();
+    const info = this.#db
+      .prepare("INSERT INTO tickets (guildId, channelId, userId, subject, status, createdAt) VALUES (?, ?, ?, ?, 'open', ?)")
+      .run(guildId, channelId, userId, subject, now);
+    return { id: info.lastInsertRowid, guildId, channelId, userId, subject, status: "open", createdAt: now };
+  }
+
+  getOpenTicketByUser(guildId, userId) {
+    return this.#db
+      .prepare("SELECT * FROM tickets WHERE guildId = ? AND userId = ? AND status = 'open' ORDER BY id DESC LIMIT 1")
+      .get(guildId, userId);
+  }
+
+  getTicketByChannel(channelId) {
+    return this.#db
+      .prepare("SELECT * FROM tickets WHERE channelId = ? ORDER BY id DESC LIMIT 1")
+      .get(channelId);
+  }
+
+  closeTicket(channelId, closedBy) {
+    const now = new Date().toISOString();
+    return this.#db
+      .prepare("UPDATE tickets SET status = 'closed', closedAt = ?, closedBy = ? WHERE channelId = ? AND status = 'open'")
+      .run(now, closedBy, channelId);
+  }
+
+  // --- No-Prefix Users ---
+
+  isNoPrefixUser(guildId, userId) {
+    return Boolean(
+      this.#db.prepare("SELECT 1 FROM no_prefix_users WHERE guildId = ? AND userId = ?").get(guildId, userId)
+    );
+  }
+
+  addNoPrefixUser(guildId, userId, addedBy) {
+    this.#db
+      .prepare("INSERT OR IGNORE INTO no_prefix_users (guildId, userId, addedBy, createdAt) VALUES (?, ?, ?, ?)")
+      .run(guildId, userId, addedBy, new Date().toISOString());
+  }
+
+  removeNoPrefixUser(guildId, userId) {
+    return this.#db
+      .prepare("DELETE FROM no_prefix_users WHERE guildId = ? AND userId = ?")
+      .run(guildId, userId).changes;
+  }
+
+  getNoPrefixUsers(guildId) {
+    return this.#db
+      .prepare("SELECT * FROM no_prefix_users WHERE guildId = ? ORDER BY createdAt DESC")
+      .all(guildId);
+  }
+
+  // --- AFK ---
+
+  setAfk(guildId, userId, reason) {
+    const since = new Date().toISOString();
+    this.#db
+      .prepare(`
+        INSERT INTO afk_users (guildId, userId, reason, since) VALUES (?, ?, ?, ?)
+        ON CONFLICT(guildId, userId) DO UPDATE SET reason = excluded.reason, since = excluded.since
+      `)
+      .run(guildId, userId, reason || "AFK", since);
+    return { guildId, userId, reason: reason || "AFK", since };
+  }
+
+  getAfk(guildId, userId) {
+    return this.#db.prepare("SELECT * FROM afk_users WHERE guildId = ? AND userId = ?").get(guildId, userId);
+  }
+
+  clearAfk(guildId, userId) {
+    return this.#db.prepare("DELETE FROM afk_users WHERE guildId = ? AND userId = ?").run(guildId, userId).changes;
+  }
+
+  // --- Giveaways ---
+
+  createGiveaway({ guildId, channelId, messageId, hostId, prize, winnersCount, endsAt }) {
+    const now = new Date().toISOString();
+    const info = this.#db
+      .prepare(`
+        INSERT INTO giveaways (guildId, channelId, messageId, hostId, prize, winnersCount, participants, endsAt, ended, createdAt)
+        VALUES (?, ?, ?, ?, ?, ?, '[]', ?, 0, ?)
+      `)
+      .run(guildId, channelId, messageId || null, hostId, prize, winnersCount || 1, endsAt, now);
+    return this.getGiveawayById(info.lastInsertRowid);
+  }
+
+  setGiveawayMessageId(id, messageId) {
+    this.#db.prepare("UPDATE giveaways SET messageId = ? WHERE id = ?").run(messageId, id);
+  }
+
+  getGiveawayById(id) {
+    const row = this.#db.prepare("SELECT * FROM giveaways WHERE id = ?").get(id);
+    return row ? { ...row, participants: safeJsonParse(row.participants, []) } : null;
+  }
+
+  getGiveawayByMessageId(messageId) {
+    const row = this.#db.prepare("SELECT * FROM giveaways WHERE messageId = ?").get(messageId);
+    return row ? { ...row, participants: safeJsonParse(row.participants, []) } : null;
+  }
+
+  updateGiveawayParticipants(id, participants) {
+    this.#db.prepare("UPDATE giveaways SET participants = ? WHERE id = ?").run(JSON.stringify(participants), id);
+  }
+
+  markGiveawayEnded(id) {
+    this.#db.prepare("UPDATE giveaways SET ended = 1 WHERE id = ?").run(id);
+  }
+
+  getDueGiveaways(nowIso) {
+    return this.#db
+      .prepare("SELECT * FROM giveaways WHERE ended = 0 AND endsAt <= ?")
+      .all(nowIso)
+      .map(r => ({ ...r, participants: safeJsonParse(r.participants, []) }));
+  }
+
+  // --- Reminders ---
+
+  createReminder({ guildId, channelId, userId, message, remindAt }) {
+    const now = new Date().toISOString();
+    const info = this.#db
+      .prepare("INSERT INTO reminders (guildId, channelId, userId, message, remindAt, sent, createdAt) VALUES (?, ?, ?, ?, ?, 0, ?)")
+      .run(guildId || null, channelId, userId, message, remindAt, now);
+    return { id: info.lastInsertRowid, guildId, channelId, userId, message, remindAt, sent: 0, createdAt: now };
+  }
+
+  getDueReminders(nowIso) {
+    return this.#db
+      .prepare("SELECT * FROM reminders WHERE sent = 0 AND remindAt <= ?")
+      .all(nowIso);
+  }
+
+  markReminderSent(id) {
+    this.#db.prepare("UPDATE reminders SET sent = 1 WHERE id = ?").run(id);
+  }
+}
+
+function safeJsonParse(str, fallback) {
+  try {
+    return str ? JSON.parse(str) : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 export default LunaDatabase;

@@ -35,6 +35,14 @@ import { automodCommand, handleAutoModCommand, handleAutoModButton, handleAutoMo
 
 import { registerEvents } from './events/index.js';
 import { commandDefinitions, handleCommand, handleModalSubmit, buildStatusContainer, buildAntinukeSetupModal } from './commands/index.js';
+import { moderationCommands, MODERATION_COMMAND_NAMES, handleModerationCommand, handleModerationButton } from './commands/moderation.js';
+import { utilityCommands, UTILITY_COMMAND_NAMES, handleUtilityCommand, handleHelpSelect } from './commands/utility.js';
+import { communityCommands, COMMUNITY_COMMAND_NAMES, handleCommunityCommand, handleCommunityInteraction } from './commands/community.js';
+import { giveawayCommands, GIVEAWAY_COMMAND_NAMES, handleGiveawayCommand, handleGiveawayButton } from './commands/giveaway.js';
+import { extraCommands, EXTRA_COMMAND_NAMES, handleExtraCommand } from './commands/extra.js';
+import { CommandContext } from './utils/commandAdapter.js';
+import { dispatchMessageCommand } from './utils/prefixDispatcher.js';
+import { startBackgroundTasks, stopBackgroundTasks } from './features/backgroundTasks.js';
 import { onReady } from './events/ready.js';
 import { getEmoji } from './utils/emoji.js';
 
@@ -85,7 +93,7 @@ const context = {
 
 registerEvents(client, context);
 
-const PREFIX = '>' || process.env.PREFIX;
+const PREFIX = process.env.PREFIX || '&';
 
 function cmdMention(name, subcommand) {
   const id = commandMap.get(name);
@@ -96,18 +104,57 @@ function cmdMention(name, subcommand) {
 client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isChatInputCommand()) {
+      if (MODERATION_COMMAND_NAMES.has(interaction.commandName)) {
+        return await handleModerationCommand(new CommandContext({ interaction, commandName: interaction.commandName }), context);
+      }
+      if (UTILITY_COMMAND_NAMES.has(interaction.commandName)) {
+        return await handleUtilityCommand(new CommandContext({ interaction, commandName: interaction.commandName }), context);
+      }
+      if (COMMUNITY_COMMAND_NAMES.has(interaction.commandName)) {
+        return await handleCommunityCommand(new CommandContext({ interaction, commandName: interaction.commandName }), context);
+      }
+      if (GIVEAWAY_COMMAND_NAMES.has(interaction.commandName)) {
+        return await handleGiveawayCommand(new CommandContext({ interaction, commandName: interaction.commandName }), context);
+      }
+      if (EXTRA_COMMAND_NAMES.has(interaction.commandName)) {
+        return await handleExtraCommand(new CommandContext({ interaction, commandName: interaction.commandName }), context);
+      }
       if (!(await handleAutoModCommand(interaction, context))) {
         await handleCommand(interaction, context);
       }
     }
 
     if (interaction.isModalSubmit()) {
+      if (await handleCommunityInteraction(interaction, context)) {
+        return;
+      }
       if (!(await handleAutoModModal(interaction, context))) {
         await handleModalSubmit(interaction, context);
       }
     }
 
+    if (interaction.isChannelSelectMenu() || interaction.isRoleSelectMenu()) {
+      if (await handleCommunityInteraction(interaction, context)) {
+        return;
+      }
+    }
+
+    if (interaction.isStringSelectMenu() && interaction.customId === 'lune_help_select') {
+      if (await handleHelpSelect(interaction)) {
+        return;
+      }
+    }
+
     if (interaction.isButton()) {
+      if (await handleCommunityInteraction(interaction, context)) {
+        return;
+      }
+      if (await handleGiveawayButton(interaction, context)) {
+        return;
+      }
+      if (await handleModerationButton(interaction, context)) {
+        return;
+      }
       if (await handleAutoModButton(interaction, context)) {
         return;
       }
@@ -300,162 +347,28 @@ client.on(Events.InteractionCreate, async (interaction) => {
 });
 
 client.on(Events.MessageCreate, async (message) => {
-  if (message.author.bot) return;
-
-  const mentionRegex = new RegExp(`^<@!?${client.user.id}>\\s*$`);
-  if (mentionRegex.test(message.content.trim())) {
-    const avatarUrl = client.user.displayAvatarURL({ size: 256 });
-    const container = new ContainerBuilder();
-
-    try {
-      const section = new SectionBuilder()
-        .addTextDisplayComponents(
-          new TextDisplayBuilder().setContent(`# ${getEmoji('lune_cyan')} Luna\nAnti-nuke security bot`)
-        )
-        .setThumbnailAccessory(
-          new ThumbnailBuilder().setURL(avatarUrl)
-        );
-      container.addSectionComponents(section);
-    } catch {
-      container.addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`# ${getEmoji('lune_cyan')} Luna\nAnti-nuke security bot`)
-      );
-    }
-
-    container
-      .addSeparatorComponents(
-        new SeparatorBuilder()
-      )
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('**Prefix**\n`&help` — Show commands\n`&ping` — Check latency')
-      )
-      .addSeparatorComponents(
-        new SeparatorBuilder()
-      )
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('[Zynrax Development](https://discord.gg/zynrax)')
-      );
-
-    return message.reply({
-      components: [container],
-      flags: 32768
+  try {
+    await dispatchMessageCommand(message, context, {
+      moderationNames: MODERATION_COMMAND_NAMES,
+      handleModeration: handleModerationCommand,
+      utilityNames: UTILITY_COMMAND_NAMES,
+      handleUtility: handleUtilityCommand,
+      communityNames: COMMUNITY_COMMAND_NAMES,
+      handleCommunity: handleCommunityCommand,
+      giveawayNames: GIVEAWAY_COMMAND_NAMES,
+      handleGiveaway: handleGiveawayCommand,
+      extraNames: EXTRA_COMMAND_NAMES,
+      handleExtra: handleExtraCommand,
+      buildStatusContainer,
     });
-  }
-
-  if (!message.content.startsWith(PREFIX)) return;
-  const args = message.content.slice(PREFIX.length).trim().split(/ +/);
-  const command = args.shift().toLowerCase();
-
-  if (command === 'help') {
-    const avatarUrl = client.user.displayAvatarURL({ size: 256 });
-    const container = new ContainerBuilder();
-
-    const section = new SectionBuilder()
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`# ${getEmoji('lune_cyan')} Luna Commands\nYour cute anime security guardian`)
-      )
-      .setThumbnailAccessory(
-        new ThumbnailBuilder().setURL(avatarUrl)
-      );
-    container.addSectionComponents(section);
-
-    container
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('Luna is a powerful anti-nuke bot designed to protect your Discord server from malicious attacks, raiders, and abuse.\n\nSelect a **category** below to browse commands.')
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('[Zynrax Development](https://discord.gg/zynrax)')
-      );
-
-    const select = new StringSelectMenuBuilder()
-      .setCustomId('help_cat_select')
-      .setPlaceholder('Select a category...')
-      .addOptions(
-        { label: 'Security', description: 'Anti-nuke and protection modules', value: 'security' },
-        { label: 'AutoMod', description: 'Content moderation and AutoMod rules', value: 'automod' },
-        { label: 'General', description: 'Utility and info commands', value: 'general' }
-      );
-
-    const selectRow = new ActionRowBuilder().addComponents(select);
-    container.addActionRowComponents(selectRow);
-
-    return message.reply({ components: [container], flags: 32768 });
-  }
-
-  if (command === 'ping') {
-    const sent = await message.reply({ content: 'Pinging...' });
-    const latency = sent.createdTimestamp - message.createdTimestamp;
-    const apiLatency = Math.round(client.ws.ping);
-
-    const container = new ContainerBuilder()
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('# Pong!')
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(`**Latency:** ${latency}ms\n**API:** ${apiLatency}ms`)
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('[Zynrax Development](https://discord.gg/zynrax)')
-      );
-
-    return sent.edit({ content: '', components: [container], flags: 32768 });
-  }
-
-  if (command === 'antinuke') {
-    if (!message.member.permissions.has(PermissionFlagsBits.Administrator)) {
-      return message.reply('Administrator permission required.');
-    }
-    const { database, cache } = context;
-    const guildId = message.guild.id;
-    let config = database.getGuildConfig(guildId);
-    if (!config) await database.initGuildConfig(guildId);
-    config = database.getGuildConfig(guildId);
-    const state = cache.get(guildId);
-    state.client = client;
-    const enabled = config && Object.values(config).some(v => typeof v === 'object' && v !== null && v.enabled === true);
-    const container = buildStatusContainer(config, state, enabled);
-    const reply = await message.reply({ components: [container], flags: 32768 });
-    const collector = reply.createMessageComponentCollector({ time: 60000 });
-    collector.on('end', () => {
-      const disabled = buildStatusContainer(config, state, enabled);
-      reply.edit({ components: [disabled] }).catch(() => {});
-    });
-    return reply;
-  }
-
-  if (command === 'automod') {
-    const container = new ContainerBuilder()
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('# AutoMod\nPolicy-based content filtering')
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('Type `/automod` to open the interactive dashboard, or use these subcommands:')
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent(
-          '`/automod overview` — Server AutoMod status and settings\n' +
-          '`/automod modules` — Configure each filtering module (Keyword, Spam, Mention Spam, Profanity)\n' +
-          '`/automod rules` — Manage native Discord AutoMod rules\n' +
-          '`/automod stats` — Violation statistics\n' +
-          '`/automod logs` — Recent AutoMod violation log'
-        )
-      )
-      .addSeparatorComponents(new SeparatorBuilder())
-      .addTextDisplayComponents(
-        new TextDisplayBuilder().setContent('[Zynrax Development](https://discord.gg/zynrax)')
-      );
-    return message.reply({ components: [container], flags: 32768 });
+  } catch (error) {
+    console.error('[Luna] Message command error:', error);
   }
 });
 
 client.on(Events.ClientReady, async () => {
   await onReady(client, context);
+  startBackgroundTasks(client, database);
 });
 
 const commandMap = new Map();
@@ -469,7 +382,15 @@ if (!process.env.TOKEN) {
     try {
       console.log('[Luna] Registering slash commands...');
       await rest.put(Routes.applicationCommands(process.env.CLIENT_ID), {
-        body: [...commandDefinitions, automodCommand.toJSON()]
+        body: [
+          ...commandDefinitions,
+          automodCommand.toJSON(),
+          ...moderationCommands.map(c => c.toJSON()),
+          ...utilityCommands.map(c => c.toJSON()),
+          ...communityCommands.map(c => c.toJSON()),
+          ...giveawayCommands.map(c => c.toJSON()),
+          ...extraCommands.map(c => c.toJSON()),
+        ]
       });
       console.log('[Luna] Slash commands registered');
 
@@ -497,6 +418,7 @@ process.on('uncaughtException', (error) => {
 
 const shutdown = async (signal) => {
   console.log(`[Luna] Received ${signal}, shutting down...`);
+  stopBackgroundTasks();
   client.destroy();
   process.exit(0);
 };

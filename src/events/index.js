@@ -57,6 +57,12 @@ import {
   handleRoleCreate as handleRoleCreateLinkedRole,
   handleRoleUpdate as handleRoleUpdateLinkedRole
 } from "../modules/antilinked-role/index.js";
+import {
+  handleMemberJoin,
+  handleMemberLeave,
+  handleBasicAutoMod
+} from "../features/communityEvents.js";
+import { recordDeletedMessage } from "../features/snipeCache.js";
 
 export function registerEvents(client, context) {
   client.on("channelCreate", async (channel) => {
@@ -126,6 +132,7 @@ export function registerEvents(client, context) {
       await handleMemberAddAntiRaid(raidEvent, context);
       await handleMemberAddAntiMemberRole(memberRoleEvent, context);
       await handleBotAdd(member, context);
+      await handleMemberJoin(member, context.database);
     } catch (err) {
       console.error("[Gateway]", err);
     }
@@ -135,6 +142,7 @@ export function registerEvents(client, context) {
     try {
       const event = { guild: member.guild, targetId: member.user.id, executorId: null };
       await handleKickRemove(event, context);
+      await handleMemberLeave(member, context.database);
     } catch (err) {
       console.error("[Gateway]", err);
     }
@@ -326,7 +334,18 @@ export function registerEvents(client, context) {
 
   client.on("messageCreate", async (message) => {
     try {
-      await handleMessageCreate(message, context);
+      const blocked = await handleBasicAutoMod(message, context.database);
+      if (!blocked) {
+        await handleMessageCreate(message, context);
+      }
+    } catch (err) {
+      console.error("[Gateway]", err);
+    }
+  });
+
+  client.on("messageDelete", (message) => {
+    try {
+      recordDeletedMessage(message);
     } catch (err) {
       console.error("[Gateway]", err);
     }
